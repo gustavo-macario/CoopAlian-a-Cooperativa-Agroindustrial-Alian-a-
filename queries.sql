@@ -320,3 +320,104 @@ group by co.id_cooperado, co.nome_produtor, co.total
 
 select * from calculo
 order by conta desc nulls last;
+
+-- 15. A Matriz de Qualidade (Pivotização simulada)
+-- A diretoria comercial precisa de um resumo. Gere um relatório mostrando cada região e o volume total (quantidade) de sacas entregues, dividido em três colunas distintas de classificação de qualidade: Volume_A, Volume_B e Volume_C.
+
+select r.nome_regiao,
+sum(case when classificacao_qualidade = 'A' then es.quantidade else 0 end) as Volume_A,
+sum(case when classificacao_qualidade = 'B' then es.quantidade else 0 end) as Volume_B,
+sum(case when classificacao_qualidade = 'C' then es.quantidade else 0 end) as Volume_C
+from regiao r
+join cooperado co on r.id_regiao = co.id_regiao
+join entrega_safra es on co.id_cooperado = es.id_cooperado
+group by r.id_regiao, r.nome_regiao;
+
+
+-- 16. Mediana de Valores de Crédito
+-- A média é facilmente distorcida por grandes produtores. Calcule o valor mediano do valor_principal dos contratos de crédito por perfil_produtor. 
+
+with ranqueando as (
+    select co.perfil_produtor,
+    cc.valor_principal,
+    row_number() over (PARTITION BY co.perfil_produtor order by cc.valor_principal) as rn,
+    count(cc.valor_principal) over (PARTITION BY co.perfil_produtor) as total_linha
+    from cooperado co
+    join contrato_credito cc on co.id_cooperado = cc.id_cooperado
+)
+select perfil_produtor, avg(valor_principal) as mediana
+from ranqueando
+where rn in ((total_linha + 1) /2, (total_linha + 2) / 2)
+group by perfil_produtor;
+
+
+-- 17. O "Efeito Tesoura" 
+-- O analista financeiro quer descobrir o tempo que os cooperados levam para voltar a tomar crédito após quitarem uma dívida. Descubra a diferença em dias entre a data de contratação de um novo empréstimo e a contratação do empréstimo anterior do mesmo cooperado.
+
+with datas_contratos as (
+    select *,
+    lag(cc.data_contratacao) over (PARTITION BY co.id_cooperado order by cc.data_contratacao) as datas
+    from cooperado co
+    join CONTRATO_CREDITO cc on co.id_cooperado = cc.id_cooperado
+)
+select *,
+       julianday(data_contratacao) - julianday(datas) as diferenca_dias
+from datas_contratos;
+
+
+-- 18. Distribuição Percentual da Safra
+-- Do total financeiro movimentado por entregas de safra em uma determinada região, qual a porcentagem exata que o cooperado "Fazenda Boa Vista" representa para sua região?
+
+select r.nome_regiao,
+sum(case when co.nome_produtor = 'Fazenda Boa Vista' then (es.valor_unitario * es.quantidade) else 0 end) * 100.00
+/
+nullif(sum(es.quantidade * es.valor_unitario), 0) as percentual
+from entrega_safra es 
+join cooperado co on es.id_cooperado = co.id_cooperado
+join regiao r on co.id_regiao = r.id_regiao
+group by r.nome_regiao;
+
+
+-- 19. Conciliação de Valores (Anomalias)
+-- A auditoria pediu os dados: liste as parcelas em que o valor_pago foi superior em mais de 5% ao valor_parcela estipulado, exibindo o número do contrato, a diferença em reais e a quantidade de dias de atraso que justificariam esse aumento.
+
+select pc.id_contrato,
+pc.valor_pago - pc.valor_parcela as dif_reais,
+julianday(pc.data_pagamento) - julianday(pc.data_vencimento) as dias_atrasos
+from PARCELA_CREDITO pc
+where pc.valor_pago > pc.valor_parcela * 1.05;
+
+-- 20. O Sumário do Executivo (A Grande Consulta)
+-- Faça uma query que consolide: o nome do cooperado, sua região, o número total de entregas realizadas, o volume financeiro total gerado por ele, e o total de dívidas ativas. Apenas para cooperados que geraram um volume financeiro no top 10% da cooperativa inteira.
+
+with ranqueando as (
+    select 
+        co.id_cooperado, 
+        co.nome_produtor, 
+        r.nome_regiao,
+        count(es.id_entrega) as qtde_entregas,
+        sum(es.quantidade * es.valor_unitario) as total_gerado,
+        percent_rank() over (order by sum(es.quantidade * es.valor_unitario)) as percentil
+    from cooperado co 
+    join regiao r on co.id_regiao = r.id_regiao
+    join entrega_safra es on co.id_cooperado = es.id_cooperado 
+    group by co.id_cooperado, co.nome_produtor, r.nome_regiao
+),
+dividas as (
+    select 
+        cc.id_cooperado,
+        coalesce(sum(pc.valor_parcela), 0) as total_dividas
+    from contrato_credito cc
+    left join parcela_credito pc on cc.id_contrato = pc.id_contrato
+    where cc.status_contrato = 'Ativo'
+    group by cc.id_cooperado
+)
+select 
+    r.nome_produtor,
+    r.nome_regiao,
+    r.qtde_entregas,
+    r.total_gerado,
+    coalesce(d.total_dividas, 0) as total_dividas_ativas
+from ranqueando r
+left join dividas d on r.id_cooperado = d.id_cooperado
+where r.percentil >= 0.9;
